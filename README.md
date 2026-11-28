@@ -42,8 +42,8 @@ Copy `.env.example` to `.env`. Never commit `.env`.
 1. Install and start, once, so you can see the desk: `npm install && npm start`.
 2. Install a Devnet wallet (Phantom or Solflare) and switch the network to **Devnet**.
 3. Create or copy the **Greys Vault receiving wallet address**. This is the owner address, not the USDC token account.
-4. Fund that wallet with Devnet USDC from the [Circle faucet](https://faucet.circle.com/) so the USDC account exists. A wallet with no USDC account cannot be paid by Solana Pay.
-5. Fund the **customer** wallet with Devnet SOL from the [Solana faucet](https://faucet.solana.com/) (for fees) and Devnet USDC from Circle (to spend).
+4. Fund that wallet with Solana Devnet USDC, using [Arc’s Solana Devnet funding steps](https://docs.arc.io/app-kit/quickstarts/bridge-tokens-across-blockchains), so the USDC account exists. A wallet with no USDC account cannot be paid by Solana Pay.
+5. Fund the **customer** wallet with Devnet SOL from the [Solana faucet](https://faucet.solana.com/) (for fees) and Solana Devnet USDC the same way Arc documents.
 6. Put the receiving address in `.env`:
 
    ```bash
@@ -56,7 +56,7 @@ Copy `.env.example` to `.env`. Never commit `.env`.
 9. Open the checkout link. Scan the QR or tap **Open in wallet** from the customer wallet, on Devnet.
 10. Within a few seconds the checkout, the desk, and the chat show the invoice as paid. The receipt is at `/receipt/<id>` and links to the Devnet explorer.
 
-USDC on this network is Circle’s Devnet mint `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`. Leave `USDC_MINT` on that value.
+USDC on this network is the Solana Devnet mint `4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU`. [Arc documents Solana as a supported USDC chain](https://docs.arc.io/app-kit/references/supported-blockchains). Leave `USDC_MINT` on that value.
 
 ## Telegram
 

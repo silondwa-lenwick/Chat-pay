@@ -1,6 +1,6 @@
 import { address } from '@solana/kit';
 
-/** Circle USDC mint on Solana Devnet. https://developers.circle.com/stablecoins/usdc-contract-addresses */
+/** Solana Devnet USDC mint. Arc lists Solana as a supported USDC chain: https://docs.arc.io/app-kit/references/supported-blockchains */
 export const DEVNET_USDC_MINT = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
 
 export const DEVNET_RPC_URL = 'https://api.devnet.solana.com';

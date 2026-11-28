@@ -45,7 +45,7 @@ test('fresh reference is not paid on Devnet, and an unrelated transaction is rej
     const mintInfo = await rpc.getAccountInfo(address(DEVNET_USDC_MINT), { encoding: 'base64' }).send({
       abortSignal: AbortSignal.timeout(8000),
     });
-    assert.ok(mintInfo.value, 'Circle Devnet USDC mint account should exist');
+    assert.ok(mintInfo.value, 'Solana Devnet USDC mint account should exist');
 
     const signatures = await rpc.getSignaturesForAddress(address(DEVNET_USDC_MINT), { limit: 5 }).send({
       abortSignal: AbortSignal.timeout(8000),

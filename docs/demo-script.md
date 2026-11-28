@@ -5,8 +5,8 @@ Run `npm install && npm start`. The desk is http://127.0.0.1:47231.
 Before the live payment:
 
 1. Put the Greys Vault Devnet wallet in `MERCHANT_WALLET`.
-2. Fund that wallet once from https://faucet.circle.com/?chain=SOL so the USDC account exists.
-3. Fund the buyer wallet with Devnet SOL from https://faucet.solana.com and Devnet USDC from the Circle faucet.
+2. Fund that wallet with Solana Devnet USDC, following https://docs.arc.io/app-kit/quickstarts/bridge-tokens-across-blockchains, so the USDC account exists.
+3. Fund the buyer wallet with Devnet SOL from https://faucet.solana.com and Solana Devnet USDC the same way Arc documents.
 4. Put the BotFather token in `TELEGRAM_BOT_TOKEN` and restart. Leave `TELEGRAM_MODE=auto` so the bot long-polls.
 
 Then:
