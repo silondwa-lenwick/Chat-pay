@@ -1,0 +1,27 @@
+# ChatPay on Render (Solana Devnet USDC checkout).
+#
+# Free-plan storage is ephemeral. The SQLite database under ./data is lost on
+# every redeploy. A paid plan with a persistent disk is required to keep
+# invoice and receipt data across deploys.
+services:
+  - type: web
+    name: chatpay
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm ci --include=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: RPC_URL
+        value: https://api.devnet.solana.com
+      - key: DATABASE_URL
+        value: ./data/chatpay.db
+      - key: MERCHANT_WALLET
+        sync: false
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: PUBLIC_BASE_URL
+        sync: false

@@ -76,9 +76,16 @@ if (bot && config.telegramMode === 'webhook') {
   }
 }
 
+if (!config.merchantWallet) {
+  app.log.warn('MERCHANT_WALLET is not set. ChatPay is up, but invoices cannot be created until you add the Greys Vault Devnet wallet address.');
+}
+if (!config.telegramBotToken) {
+  app.log.warn('TELEGRAM_BOT_TOKEN is not set. ChatPay is up, but the Telegram bot is off until you add a BotFather token.');
+}
+
 app.log.info(
   {
-    url: `http://127.0.0.1:${config.port}`,
+    url: `http://${config.host}:${config.port}`,
     wallet: config.merchantWallet ?? 'not set',
     telegram: config.telegramMode,
     whatsapp: Boolean(config.twilioAccountSid && config.twilioAuthToken),

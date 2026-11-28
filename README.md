@@ -114,6 +114,16 @@ The poller calls `@solana/pay` `findReference` and then `validateTransfer`. New 
 
 Starter pieces live in `src/catalog.ts` (Aurum Oval Sunglasses, Nightline Titanium Frames, Luna Hoop Earrings, Kafue Gold Cuff, Victoria Falls Pendant, Solitaire Signet Ring). Prices are Devnet demo amounts.
 
+## Deploy to Render
+
+This repo includes a `render.yaml` Blueprint for a free Node web service in Frankfurt.
+
+1. Open the [Render Blueprint page](https://dashboard.render.com/blueprint/new?repo=https://github.com/silondwa-lenwick/Chat-pay) and apply the Blueprint from this repository.
+2. When Render asks for values, you can leave `MERCHANT_WALLET`, `TELEGRAM_BOT_TOKEN`, and `PUBLIC_BASE_URL` blank for the first deploy. The desk still starts and `/health` returns 200. After Render gives the service a URL, set `PUBLIC_BASE_URL` to that `https://…onrender.com` origin (no trailing slash), add the Greys Vault Devnet wallet and Telegram token, and redeploy.
+3. Build command: `npm ci --include=dev`. Start command: `npm start`. The process listens on `0.0.0.0` and `PORT` (Render sets this). Health check: `GET /health`.
+
+Free-plan storage is lost on every redeploy, so the SQLite file at `./data/chatpay.db` will be wiped. To keep invoices, upgrade to a paid plan and attach a persistent disk.
+
 ## Scripts
 
 ```bash
