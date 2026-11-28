@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { address, createSolanaRpc, generateKeyPairSigner } from '@solana/kit';
 import { validateTransfer, ValidateTransferError } from '@solana/pay';
 import { DEVNET_USDC_MINT } from '../src/config.js';
-import { createPaymentVerifier, createVerificationRpc } from '../src/solana.js';
+import { createPaymentVerifier, createVerificationRpc } from '../src/pay/solana.js';
 import { makeStack } from './helpers.js';
 
 const RPC = 'https://api.devnet.solana.com';

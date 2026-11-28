@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { ChatPayError } from '../src/errors.js';
-import { atomicToPayAmount, formatUsdc, parseUsdc } from '../src/money.js';
+import { ChatPayError } from '../src/domain/errors.js';
+import { atomicToPayAmount, formatUsdc, parseUsdc } from '../src/domain/money.js';
 
 test('parses USDC amounts into base units and formats them back', () => {
   assert.equal(parseUsdc('185'), 185_000_000n);

@@ -7,22 +7,27 @@ export type ChatCommand =
   | { type: 'invoice_sku'; sku: string }
   | { type: 'status'; publicId: string }
   | { type: 'cancel'; publicId: string }
-  | { type: 'usage'; command: 'invoice' | 'status' | 'cancel' }
+  | { type: 'watch'; publicId: string }
+  | { type: 'usage'; command: 'invoice' | 'status' | 'cancel' | 'watch' }
   | { type: 'unknown'; text: string };
 
-function normalize(raw: string): string {
-  let text = raw.trim().replace(/\s+/g, ' ');
-  if (text.startsWith('/')) {
-    text = text.slice(1).replace(/^([a-z0-9_]+)@[A-Za-z0-9_]+/i, '$1');
+function tokenize(text: string): string[] {
+  const tokens: string[] = [];
+  for (const match of text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)) {
+    tokens.push((match[1] ?? match[2] ?? match[3]).trim());
   }
-  return text;
+  return tokens.filter((token) => token.length > 0);
 }
 
 export function parseChatCommand(raw: string): ChatCommand {
-  const text = normalize(raw);
-  if (!text) return { type: 'unknown', text: raw };
+  let text = raw.trim();
+  if (text.startsWith('/')) {
+    text = text.slice(1).replace(/^([a-z0-9_]+)@[A-Za-z0-9_]+/i, '$1');
+  }
+  const tokens = tokenize(text);
+  if (tokens.length === 0) return { type: 'unknown', text: raw };
 
-  const [head, ...rest] = text.split(' ');
+  const [head, ...rest] = tokens;
   const command = head.toLowerCase();
 
   if (command === 'start') return { type: 'start' };
@@ -42,6 +47,12 @@ export function parseChatCommand(raw: string): ChatCommand {
     return { type: 'cancel', publicId };
   }
 
+  if (command === 'watch') {
+    const publicId = rest[0]?.toLowerCase();
+    if (!publicId) return { type: 'usage', command: 'watch' };
+    return { type: 'watch', publicId };
+  }
+
   if (command === 'invoice' || command === 'pay') {
     if (rest.length === 0) return { type: 'usage', command: 'invoice' };
     if (rest[0].toLowerCase() === 'sku') {
@@ -52,7 +63,7 @@ export function parseChatCommand(raw: string): ChatCommand {
     if (/^GV-[A-Z0-9-]+$/i.test(rest[0]) && rest.length === 1) {
       return { type: 'invoice_sku', sku: rest[0].toUpperCase() };
     }
-    const description = rest.slice(1).join(' ').trim();
+    const description = rest.slice(1).join(' ').trim().replace(/^["']|["']$/g, '');
     if (!description) return { type: 'usage', command: 'invoice' };
     return { type: 'invoice', amount: rest[0], description };
   }

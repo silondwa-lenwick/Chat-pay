@@ -1,5 +1,5 @@
-import type { InvoiceService, Receipt } from './invoices.js';
-import type { Notifier } from './notify.js';
+import type { InvoiceService, Receipt } from '../domain/invoices.js';
+import type { Notifier } from '../channels/notify.js';
 
 export function startPoller(options: {
   service: InvoiceService;

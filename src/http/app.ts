@@ -1,19 +1,21 @@
 import formbody from '@fastify/formbody';
 import Fastify, { type FastifyInstance } from 'fastify';
-import { whatsappConfigured, type AppConfig } from './config.js';
-import { handleChatMessage } from './chat.js';
-import { CATALOG } from './catalog.js';
-import { ChatPayError } from './errors.js';
+import { whatsappConfigured, type AppConfig } from '../config.js';
+import { allow } from './rate-limit.js';
+import { handleChatMessage } from '../commands/handle.js';
+import { CATALOG } from '../domain/catalog.js';
+import { ChatPayError } from '../domain/errors.js';
 import {
   isPublicId,
   ledgerStamp,
   toInvoiceJson,
   type Invoice,
   type InvoiceService,
+  type InvoiceStatus,
   type Receipt,
-} from './invoices.js';
+} from '../domain/invoices.js';
 import { renderCheckout, renderDashboard, renderNotFound, renderReceipt } from './pages.js';
-import { qrPng, type PaymentVerifier } from './solana.js';
+import { qrPng, type PaymentVerifier } from '../pay/solana.js';
 
 type FormBody = Record<string, string | undefined>;
 
@@ -82,6 +84,7 @@ export async function buildApp(deps: {
     walletConfigured: Boolean(config.merchantWallet),
     telegramMode: config.telegramMode,
     whatsappConfigured: whatsappConfigured(config),
+    metaConfigured: Boolean(config.metaAccessToken && config.metaPhoneNumberId),
     publicBaseUrl: config.publicBaseUrl,
   }));
 
@@ -95,15 +98,20 @@ export async function buildApp(deps: {
 
   app.get('/api/catalog', async () => ({ pieces: CATALOG }));
 
-  app.get('/api/invoices', async () => {
-    const rows = service.list({ limit: 50 });
+  app.get('/api/invoices', async (request) => {
+    const query = request.query as { status?: string; q?: string };
+    const status = isStatus(query.status) ? query.status : undefined;
+    const rows = service.list({ limit: 50, status, query: query.q });
     return {
-      stamp: ledgerStamp(rows),
+      stamp: ledgerStamp(service.list({ limit: 50 })),
       invoices: rows.map((invoice) => toInvoiceJson(invoice, config)),
     };
   });
 
   app.post('/api/invoices', async (request, reply) => {
+    if (!allow(`invoice:${request.ip}`, 30, 60_000)) {
+      return reply.code(429).send({ error: 'Too many invoices. Wait a minute and try again.' });
+    }
     const invoice = await service.create({
       amount: field(request.body, 'amount') || undefined,
       description: field(request.body, 'description') || undefined,
@@ -130,20 +138,28 @@ export async function buildApp(deps: {
   });
 
   app.get('/', async (request, reply) => {
-    const query = request.query as { error?: string; created?: string };
-    const rows = service.list({ limit: 50 });
+    const query = request.query as { error?: string; created?: string; status?: string; q?: string };
+    const status = isStatus(query.status) ? query.status : undefined;
+    const rows = service.list({ limit: 50, status, query: query.q });
     const created = query.created && isPublicId(query.created) ? service.getByPublicId(query.created) : null;
     return reply.type('text/html; charset=utf-8').send(renderDashboard({
       config,
       invoices: rows,
+      recent: service.list({ status: 'paid', limit: 5 }),
       stats: service.stats(),
-      stamp: ledgerStamp(rows),
+      stamp: ledgerStamp(service.list({ limit: 50 })),
+      status: status ?? '',
+      query: query.q ?? '',
+      rpc: await verifier.ping(),
       error: typeof query.error === 'string' ? query.error.slice(0, 240) : null,
       created,
     }));
   });
 
   app.post('/invoices', async (request, reply) => {
+    if (!allow(`invoice:${request.ip}`, 30, 60_000)) {
+      return reply.redirect('/?error=Too%20many%20invoices.%20Wait%20a%20minute%20and%20try%20again.');
+    }
     try {
       const invoice = await service.create({
         amount: field(request.body, 'amount') || undefined,
@@ -199,8 +215,15 @@ export async function buildApp(deps: {
   });
 
   app.post('/webhooks/telegram', async (request, reply) => {
+    if (!allow(`telegram:${request.ip}`, 60, 60_000)) return reply.code(429).send({ error: 'Too many webhook calls.' });
     if (!deps.onTelegramUpdate) {
       return reply.code(503).send({ error: 'TELEGRAM_BOT_TOKEN is not set.' });
+    }
+    const updateId = request.body && typeof request.body === 'object' && 'update_id' in request.body
+      ? String((request.body as { update_id: unknown }).update_id)
+      : '';
+    if (updateId && !service.claimEvent('telegram', updateId)) {
+      return reply.code(200).send({ ok: true, duplicate: true });
     }
     if (config.telegramWebhookSecret) {
       const header = request.headers['x-telegram-bot-api-secret-token'];
@@ -226,16 +249,29 @@ export async function buildApp(deps: {
     const text = field(request.body, 'Body');
     if (!from || !text) return reply.code(400).send('From and Body are required');
 
+    const messageSid = field(request.body, 'MessageSid');
+    if (messageSid && !service.claimEvent('twilio', messageSid)) {
+      return reply.type('text/xml; charset=utf-8').send('<Response></Response>');
+    }
+    if (!allow(`whatsapp:${from}`, 20, 60_000)) {
+      return reply.type('text/xml; charset=utf-8').send('<Response><Message>Too many messages. Wait a minute and try again.</Message></Response>');
+    }
+
     const message = await handleChatMessage(service, config, {
       text,
       channel: 'whatsapp',
       chatId: from,
+      displayName: field(request.body, 'ProfileName') || null,
     });
-    const xml = `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${escapeXml(message)}</Message></Response>`;
+    const xml = `<?xml version="1.0" encoding="UTF-8"?><Response><Message>${escapeXml(message.text)}</Message></Response>`;
     return reply.type('text/xml; charset=utf-8').send(xml);
   });
 
   return app;
+}
+
+function isStatus(value: string | undefined): value is InvoiceStatus {
+  return value === 'pending' || value === 'paid' || value === 'expired' || value === 'cancelled' || value === 'failed';
 }
 
 function escapeXml(value: string): string {

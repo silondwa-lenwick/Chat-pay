@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseChatCommand } from '../src/commands.js';
+import { parseChatCommand } from '../src/commands/parse.js';
 
 test('parses invoice commands from Telegram and WhatsApp phrasing', () => {
   assert.deepEqual(parseChatCommand('/invoice 185 Aurum Oval Sunglasses'), {
@@ -31,6 +31,11 @@ test('parses invoice commands from Telegram and WhatsApp phrasing', () => {
   });
   assert.equal(parseChatCommand('/catalog').type, 'catalog');
   assert.equal(parseChatCommand('help').type, 'help');
+  assert.deepEqual(parseChatCommand('/pay 12.50 "Aviator sunglasses"'), {
+    type: 'invoice',
+    amount: '12.50',
+    description: 'Aviator sunglasses',
+  });
   assert.equal(parseChatCommand('/invoice').type, 'usage');
   assert.equal(parseChatCommand('hello').type, 'unknown');
 });

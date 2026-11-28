@@ -4,6 +4,7 @@ import { address } from '@solana/kit';
 export const DEVNET_USDC_MINT = '4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU';
 
 export const DEVNET_RPC_URL = 'https://api.devnet.solana.com';
+export const DEVNET_WS_URL = 'wss://api.devnet.solana.com';
 
 export type TelegramMode = 'off' | 'polling' | 'webhook';
 
@@ -13,6 +14,7 @@ export type AppConfig = {
   publicBaseUrl: string;
   databasePath: string;
   solanaRpcUrl: string;
+  solanaSubscriptionsUrl: string;
   solanaCluster: 'devnet';
   usdcMint: string;
   merchantName: string;
@@ -27,7 +29,17 @@ export type AppConfig = {
   twilioAccountSid: string | null;
   twilioAuthToken: string | null;
   twilioWhatsappFrom: string;
+  metaAccessToken: string | null;
+  metaPhoneNumberId: string | null;
 };
+
+function first(env: NodeJS.ProcessEnv, names: string[]): string | null {
+  for (const name of names) {
+    const value = trimmed(env, name);
+    if (value) return value;
+  }
+  return null;
+}
 
 function trimmed(env: NodeJS.ProcessEnv, name: string): string | null {
   const value = env[name];
@@ -91,14 +103,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     throw new Error('PUBLIC_BASE_URL must be an absolute http(s) URL.');
   }
 
-  const mintRaw = trimmed(env, 'USDC_MINT') ?? DEVNET_USDC_MINT;
+  const mintRaw = first(env, ['USDC_MINT']) ?? DEVNET_USDC_MINT;
   const usdcMint = solanaAddress('USDC_MINT', mintRaw);
-  const walletRaw = trimmed(env, 'MERCHANT_WALLET_ADDRESS');
-  const merchantWallet = walletRaw ? solanaAddress('MERCHANT_WALLET_ADDRESS', walletRaw) : null;
+  const walletRaw = first(env, ['MERCHANT_WALLET', 'MERCHANT_WALLET_ADDRESS']);
+  const merchantWallet = walletRaw ? solanaAddress('MERCHANT_WALLET', walletRaw) : null;
+  const databaseRaw = first(env, ['DATABASE_URL', 'DATABASE_PATH']) ?? './data/chatpay.sqlite';
+  const databasePath = databaseRaw.replace(/^sqlite:\/\//, '');
 
   const telegramBotToken = trimmed(env, 'TELEGRAM_BOT_TOKEN');
   const telegramMode = resolveTelegramMode(telegramBotToken, trimmed(env, 'TELEGRAM_MODE'), publicBaseUrl);
-  const telegramWebhookSecret = trimmed(env, 'TELEGRAM_WEBHOOK_SECRET');
+  const telegramWebhookSecret = first(env, ['WEBHOOK_SECRET', 'TELEGRAM_WEBHOOK_SECRET']);
   if (telegramWebhookSecret && !/^[A-Za-z0-9_-]{1,256}$/.test(telegramWebhookSecret)) {
     throw new Error('TELEGRAM_WEBHOOK_SECRET must be 1–256 characters of letters, numbers, underscores, or hyphens.');
   }
@@ -110,8 +124,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     host: trimmed(env, 'HOST') ?? '0.0.0.0',
     port,
     publicBaseUrl,
-    databasePath: trimmed(env, 'DATABASE_PATH') ?? './data/chatpay.sqlite',
-    solanaRpcUrl: trimmed(env, 'SOLANA_RPC_URL') ?? DEVNET_RPC_URL,
+    databasePath,
+    solanaRpcUrl: first(env, ['RPC_URL', 'SOLANA_RPC_URL']) ?? DEVNET_RPC_URL,
+    solanaSubscriptionsUrl: first(env, ['RPC_SUBSCRIPTIONS_URL']) ?? DEVNET_WS_URL,
     solanaCluster: 'devnet',
     usdcMint,
     merchantName: trimmed(env, 'MERCHANT_NAME') ?? 'Greys Vault',
@@ -125,8 +140,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     telegramWebhookSecret,
     twilioAccountSid,
     twilioAuthToken,
-    twilioWhatsappFrom: trimmed(env, 'TWILIO_WHATSAPP_FROM') ?? 'whatsapp:+14155238886',
+    twilioWhatsappFrom: normalizeWhatsapp(first(env, ['TWILIO_WHATSAPP_NUMBER', 'TWILIO_WHATSAPP_FROM']) ?? 'whatsapp:+14155238886'),
+    metaAccessToken: trimmed(env, 'META_ACCESS_TOKEN'),
+    metaPhoneNumberId: trimmed(env, 'META_PHONE_NUMBER_ID'),
   };
+}
+
+function normalizeWhatsapp(value: string): string {
+  if (value.startsWith('whatsapp:')) return value;
+  return `whatsapp:${value}`;
 }
 
 export function checkoutUrl(config: AppConfig, publicId: string): string {

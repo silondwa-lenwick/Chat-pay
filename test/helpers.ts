@@ -1,9 +1,9 @@
 import { generateKeyPairSigner } from '@solana/kit';
 import { loadConfig, type AppConfig } from '../src/config.js';
-import { openDatabase, type DatabaseHandle } from '../src/db.js';
-import { InvoiceService } from '../src/invoices.js';
-import { buildApp } from '../src/app.js';
-import type { PaymentVerifier } from '../src/solana.js';
+import { openDatabase, type DatabaseHandle } from '../src/db/client.js';
+import { InvoiceService } from '../src/domain/invoices.js';
+import { buildApp } from '../src/http/app.js';
+import type { PaymentVerifier } from '../src/pay/solana.js';
 
 export function noPaymentYet(): PaymentVerifier {
   return {

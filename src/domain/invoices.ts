@@ -1,13 +1,13 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { findPiece } from './catalog.js';
-import { checkoutUrl, explorerTxUrl, type AppConfig } from './config.js';
-import { invoices, receipts, type DatabaseHandle } from './db.js';
+import { checkoutUrl, explorerTxUrl, type AppConfig } from '../config.js';
+import { channelIdentities, claimWebhookEvent, invoices, receipts, sellers, type DatabaseHandle } from '../db/client.js';
 import { ChatPayError } from './errors.js';
 import { formatUsdc, parseUsdc } from './money.js';
-import { createPaymentRequest, paymentCriteria, type PaymentVerifier, type VerificationOutcome } from './solana.js';
+import { createPaymentRequest, paymentCriteria, type PaymentVerifier, type VerificationOutcome } from '../pay/solana.js';
 
-export type InvoiceStatus = 'pending' | 'paid' | 'expired' | 'cancelled' | 'mismatch';
+export type InvoiceStatus = 'pending' | 'paid' | 'expired' | 'cancelled' | 'failed';
 export type Channel = 'dashboard' | 'telegram' | 'whatsapp';
 
 export type Invoice = {
@@ -21,6 +21,10 @@ export type Invoice = {
   status: InvoiceStatus;
   channel: Channel;
   channelChatId: string | null;
+  sellerId: string | null;
+  buyerIdentityId: string | null;
+  buyerChannel: Channel | null;
+  buyerChatId: string | null;
   recipient: string;
   mint: string;
   solanaPayUrl: string;
@@ -43,6 +47,7 @@ export type Receipt = {
   reference: string;
   description: string;
   explorerUrl: string;
+  receiptNumber: string;
   paidAt: number;
 };
 
@@ -53,10 +58,11 @@ export type CreateInvoiceInput = {
   sku?: string | null;
   channel: Channel;
   channelChatId?: string | null;
+  displayName?: string | null;
 };
 
 const PUBLIC_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
-const STATUSES = new Set<InvoiceStatus>(['pending', 'paid', 'expired', 'cancelled', 'mismatch']);
+const STATUSES = new Set<InvoiceStatus>(['pending', 'paid', 'expired', 'cancelled', 'failed']);
 const CHANNELS = new Set<Channel>(['dashboard', 'telegram', 'whatsapp']);
 
 type InvoiceRow = typeof invoices.$inferSelect;
@@ -65,6 +71,13 @@ type ReceiptRow = typeof receipts.$inferSelect;
 function newPublicId(): string {
   const bytes = randomBytes(8);
   let id = 'gv_';
+  for (const byte of bytes) id += PUBLIC_ALPHABET[byte % PUBLIC_ALPHABET.length];
+  return id;
+}
+
+function newReceiptNumber(): string {
+  const bytes = randomBytes(4);
+  let id = 'RCP-';
   for (const byte of bytes) id += PUBLIC_ALPHABET[byte % PUBLIC_ALPHABET.length];
   return id;
 }
@@ -106,6 +119,10 @@ function mapInvoice(row: InvoiceRow): Invoice {
     status: asStatus(row.status),
     channel: asChannel(row.channel),
     channelChatId: row.channelChatId,
+    sellerId: row.sellerId,
+    buyerIdentityId: row.buyerIdentityId,
+    buyerChannel: row.buyerChannel ? asChannel(row.buyerChannel) : null,
+    buyerChatId: row.buyerChatId,
     recipient: row.recipient,
     mint: row.mint,
     solanaPayUrl: row.solanaPayUrl,
@@ -130,6 +147,7 @@ function mapReceipt(row: ReceiptRow): Receipt {
     reference: row.reference,
     description: row.description,
     explorerUrl: row.explorerUrl,
+    receiptNumber: row.receiptNumber ?? row.id,
     paidAt: row.paidAt,
   };
 }
@@ -187,22 +205,39 @@ export class InvoiceService {
       });
       const id = randomUUID();
       try {
+        const sellerId = this.merchantSellerId();
+        if (input.channelChatId) {
+          this.registerIdentity({
+            channel: input.channel,
+            externalId: input.channelChatId,
+            role: 'seller',
+            displayName: input.displayName ?? null,
+            sellerId,
+          });
+        }
         this.handle.db
           .insert(invoices)
           .values({
             id,
             publicId,
+            sellerId,
+            buyerIdentityId: null,
             reference: request.reference,
             amountAtomic: amountAtomic.toString(),
+            amountMicro: amountAtomic.toString(),
             description,
+            item: description,
             customerLabel,
             sku,
             status: 'pending',
             channel: input.channel,
             channelChatId: input.channelChatId ?? null,
+            buyerChannel: null,
+            buyerChatId: null,
             recipient: this.config.merchantWallet,
             mint: this.config.usdcMint,
             solanaPayUrl: request.url,
+            checkoutUrl: checkoutUrl(this.config, publicId),
             signature: null,
             mismatchReason: null,
             createdAt: now,
@@ -224,12 +259,18 @@ export class InvoiceService {
     return row ? mapInvoice(row) : null;
   }
 
-  list(options?: { status?: InvoiceStatus; channelChatId?: string; limit?: number }): Invoice[] {
+  list(options?: { status?: InvoiceStatus; channelChatId?: string; query?: string; limit?: number }): Invoice[] {
+    const query = options?.query?.trim().toLowerCase();
     const rows = this.handle.db.select().from(invoices).orderBy(desc(invoices.createdAt)).all();
     return rows
       .map(mapInvoice)
       .filter((row) => (options?.status ? row.status === options.status : true))
       .filter((row) => (options?.channelChatId ? row.channelChatId === options.channelChatId : true))
+      .filter((row) => {
+        if (!query) return true;
+        const haystack = [row.publicId, row.description, row.customerLabel ?? '', row.signature ?? '', row.reference].join(' ').toLowerCase();
+        return haystack.includes(query);
+      })
       .slice(0, options?.limit ?? 50);
   }
 
@@ -249,24 +290,80 @@ export class InvoiceService {
     return row ? mapReceipt(row) : null;
   }
 
-  stats(): { open: number; paid: number; mismatch: number; settledAtomic: bigint } {
+  stats(): { total: number; pending: number; paid: number; expired: number; cancelled: number; failed: number; settledAtomic: bigint } {
     const rows = this.handle.db
       .select({ status: invoices.status, amountAtomic: invoices.amountAtomic })
       .from(invoices)
       .all();
-    let open = 0;
-    let paid = 0;
-    let mismatch = 0;
-    let settledAtomic = 0n;
+    const stats = { total: rows.length, pending: 0, paid: 0, expired: 0, cancelled: 0, failed: 0, settledAtomic: 0n };
     for (const row of rows) {
-      if (row.status === 'pending') open += 1;
+      if (row.status === 'pending') stats.pending += 1;
       if (row.status === 'paid') {
-        paid += 1;
-        settledAtomic += BigInt(row.amountAtomic);
+        stats.paid += 1;
+        stats.settledAtomic += BigInt(row.amountAtomic);
       }
-      if (row.status === 'mismatch') mismatch += 1;
+      if (row.status === 'expired') stats.expired += 1;
+      if (row.status === 'cancelled') stats.cancelled += 1;
+      if (row.status === 'failed') stats.failed += 1;
     }
-    return { open, paid, mismatch, settledAtomic };
+    return stats;
+  }
+
+  claimEvent(source: string, eventId: string): boolean {
+    return claimWebhookEvent(this.handle, source, eventId);
+  }
+
+  registerIdentity(input: { channel: Channel; externalId: string; role: 'seller' | 'buyer'; displayName?: string | null; sellerId?: string | null }): string {
+    const existing = this.handle.db
+      .select()
+      .from(channelIdentities)
+      .where(and(
+        eq(channelIdentities.channel, input.channel),
+        eq(channelIdentities.externalId, input.externalId),
+        eq(channelIdentities.role, input.role),
+      ))
+      .get();
+    if (existing) {
+      if (input.displayName && input.displayName !== existing.displayName) {
+        this.handle.db.update(channelIdentities).set({ displayName: input.displayName }).where(eq(channelIdentities.id, existing.id)).run();
+      }
+      return existing.id;
+    }
+    const id = randomUUID();
+    this.handle.db.insert(channelIdentities).values({
+      id,
+      sellerId: input.sellerId ?? (input.role === 'seller' ? this.merchantSellerId() : null),
+      role: input.role,
+      channel: input.channel,
+      externalId: input.externalId,
+      displayName: input.displayName ?? null,
+      createdAt: Date.now(),
+    }).run();
+    return id;
+  }
+
+  /** Attach the buyer chat that should receive the receipt. The seller chat cannot claim itself. */
+  watchAsBuyer(publicId: string, input: { channel: Channel; chatId: string; displayName?: string | null }): Invoice {
+    const invoice = this.getByPublicId(publicId);
+    if (!invoice) throw new ChatPayError('No invoice with that id.', 404);
+    if (invoice.channel === input.channel && invoice.channelChatId === input.chatId) {
+      throw new ChatPayError('You created this invoice. Forward the checkout link to the buyer, or ask them to send /watch ' + invoice.publicId);
+    }
+    if (invoice.buyerChatId && invoice.buyerChatId !== input.chatId) {
+      throw new ChatPayError('A buyer is already attached to this invoice.');
+    }
+    const buyerIdentityId = this.registerIdentity({
+      channel: input.channel,
+      externalId: input.chatId,
+      role: 'buyer',
+      displayName: input.displayName ?? null,
+    });
+    this.handle.db.update(invoices).set({
+      buyerIdentityId,
+      buyerChannel: input.channel,
+      buyerChatId: input.chatId,
+    }).where(eq(invoices.id, invoice.id)).run();
+    return this.must(publicId);
   }
 
   cancel(publicId: string, actor?: { channel: Channel; channelChatId: string }): Invoice {
@@ -296,14 +393,14 @@ export class InvoiceService {
    * Ask Devnet whether this invoice has been paid, then persist the outcome.
    * Paid is written only when verify() returns outcome "paid".
    */
-  async refresh(publicId: string): Promise<{ invoice: Invoice; becamePaid: boolean } | null> {
+  async refresh(publicId: string, options?: { force?: boolean }): Promise<{ invoice: Invoice; becamePaid: boolean } | null> {
     const current = this.getByPublicId(publicId);
     if (!current) return null;
     if (current.status !== 'pending') return { invoice: current, becamePaid: false };
 
     const now = Date.now();
     const previous = this.lastCheck.get(current.id) ?? 0;
-    if (now - previous < 3000) {
+    if (!options?.force && now - previous < 3000) {
       return { invoice: this.must(publicId), becamePaid: false };
     }
     this.lastCheck.set(current.id, now);
@@ -315,30 +412,34 @@ export class InvoiceService {
 
   applyVerification(invoice: Invoice, outcome: VerificationOutcome): boolean {
     if (invoice.status !== 'pending') return false;
+    const late = Date.now() >= invoice.expiresAt;
 
-    if (outcome.outcome === 'paid') {
-      return this.recordPaid(invoice, outcome.signature, outcome.slot);
-    }
-
-    if (outcome.outcome === 'mismatch') {
-      this.handle.db
-        .update(invoices)
-        .set({
-          status: 'mismatch',
-          signature: outcome.signature,
-          mismatchReason: outcome.reason,
-        })
-        .where(and(eq(invoices.id, invoice.id), eq(invoices.status, 'pending')))
-        .run();
+    if (late && outcome.outcome === 'pending') {
+      this.markTerminal(invoice.id, 'expired', null, null);
       return false;
     }
 
-    if (outcome.outcome === 'pending' && Date.now() >= invoice.expiresAt) {
-      this.handle.db
-        .update(invoices)
-        .set({ status: 'expired' })
-        .where(and(eq(invoices.id, invoice.id), eq(invoices.status, 'pending')))
-        .run();
+    if (late && (outcome.outcome === 'paid' || outcome.outcome === 'failed')) {
+      this.markTerminal(
+        invoice.id,
+        'failed',
+        null,
+        'This invoice had already expired. The transfer was not accepted.',
+      );
+      return false;
+    }
+
+    if (outcome.outcome === 'paid') {
+      if (this.signatureTaken(outcome.signature, invoice.id)) {
+        this.markTerminal(invoice.id, 'failed', null, 'This transaction signature was already used on another invoice.');
+        return false;
+      }
+      return this.recordPaid(invoice, outcome.signature, outcome.slot);
+    }
+
+    if (outcome.outcome === 'failed') {
+      const signature = this.signatureTaken(outcome.signature, invoice.id) ? null : outcome.signature;
+      this.markTerminal(invoice.id, 'failed', signature, outcome.reason);
     }
 
     return false;
@@ -376,12 +477,42 @@ export class InvoiceService {
           reference: invoice.reference,
           description: invoice.description,
           explorerUrl: explorerTxUrl(signature),
+          receiptNumber: newReceiptNumber(),
           paidAt,
         })
         .run();
       inserted = true;
     });
     return inserted;
+  }
+
+  private merchantSellerId(): string {
+    const wallet = this.config.merchantWallet;
+    const existing = wallet
+      ? this.handle.db.select().from(sellers).where(eq(sellers.wallet, wallet)).get()
+      : this.handle.db.select().from(sellers).where(eq(sellers.displayName, this.config.merchantName)).get();
+    if (existing) return existing.id;
+    const id = randomUUID();
+    this.handle.db.insert(sellers).values({
+      id,
+      displayName: this.config.merchantName,
+      wallet,
+      createdAt: Date.now(),
+    }).run();
+    return id;
+  }
+
+  private signatureTaken(signature: string, invoiceId: string): boolean {
+    const row = this.handle.db.select().from(invoices).where(eq(invoices.signature, signature)).get();
+    return Boolean(row && row.id !== invoiceId);
+  }
+
+  private markTerminal(invoiceId: string, status: 'expired' | 'failed', signature: string | null, reason: string | null) {
+    this.handle.db
+      .update(invoices)
+      .set({ status, signature, mismatchReason: reason })
+      .where(and(eq(invoices.id, invoiceId), eq(invoices.status, 'pending')))
+      .run();
   }
 
   private must(publicId: string): Invoice {
@@ -411,7 +542,7 @@ export type InvoiceJson = {
   checkoutUrl: string;
   receiptUrl: string;
   signature: string | null;
-  mismatchReason: string | null;
+  failureReason: string | null;
   createdAt: string;
   expiresAt: string;
   paidAt: string | null;
@@ -434,7 +565,7 @@ export function toInvoiceJson(invoice: Invoice, config: AppConfig): InvoiceJson 
     checkoutUrl: checkoutUrl(config, invoice.publicId),
     receiptUrl: `${config.publicBaseUrl}/receipt/${invoice.publicId}`,
     signature: invoice.signature,
-    mismatchReason: invoice.mismatchReason,
+    failureReason: invoice.mismatchReason,
     createdAt: new Date(invoice.createdAt).toISOString(),
     expiresAt: new Date(invoice.expiresAt).toISOString(),
     paidAt: invoice.paidAt ? new Date(invoice.paidAt).toISOString() : null,

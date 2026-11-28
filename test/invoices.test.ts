@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { eq } from 'drizzle-orm';
-import { handleChatMessage } from '../src/chat.js';
-import { invoices } from '../src/db.js';
-import { ChatPayError } from '../src/errors.js';
+import { handleChatMessage } from '../src/commands/handle.js';
+import { invoices } from '../src/db/client.js';
+import { ChatPayError } from '../src/domain/errors.js';
 import { DEVNET_USDC_MINT } from '../src/config.js';
-import { readTransferUrl } from '../src/solana.js';
+import { readTransferUrl } from '../src/pay/solana.js';
 import { makeStack } from './helpers.js';
-import type { PaymentVerifier } from '../src/solana.js';
+import type { PaymentVerifier } from '../src/pay/solana.js';
 
 test('creates a pending invoice with a unique reference and a Solana Pay URL', async () => {
   const stack = await makeStack();
@@ -62,7 +62,7 @@ test('refuses invoices when the merchant wallet is not configured', async () => 
   }
 });
 
-test('cancel, expiry, mismatch, and paid bookkeeping follow the verification result', async () => {
+test('cancel, expiry, failed payment, and paid bookkeeping follow the verification result', async () => {
   const stack = await makeStack();
   try {
     const invoice = await stack.service.create({
@@ -92,13 +92,13 @@ test('cancel, expiry, mismatch, and paid bookkeeping follow the verification res
       channel: 'whatsapp',
       channelChatId: 'whatsapp:+260971234567',
     });
-    const mismatch = stack.service.applyVerification(reviewed, {
-      outcome: 'mismatch',
-      signature: 'mismatch-sig',
+    const failed = stack.service.applyVerification(reviewed, {
+      outcome: 'failed',
+      signature: 'failed-sig',
       reason: 'The transfer amount was lower than this invoice.',
     });
-    assert.equal(mismatch, false);
-    assert.equal(stack.service.getByPublicId(reviewed.publicId)?.status, 'mismatch');
+    assert.equal(failed, false);
+    assert.equal(stack.service.getByPublicId(reviewed.publicId)?.status, 'failed');
     assert.equal(stack.service.receiptFor(reviewed.publicId), null);
 
     const settling = await stack.service.create({
@@ -129,12 +129,14 @@ test('telegram invoice command creates a checkout link and will not cancel anoth
   const stack = await makeStack();
   try {
     const reply = await handleChatMessage(stack.service, stack.config, {
-      text: '/invoice 185 Aurum Oval Sunglasses',
+      text: '/pay 12.50 "Aviator sunglasses"',
       channel: 'telegram',
       chatId: '100',
     });
-    assert.match(reply, /Pay: http:\/\/127\.0\.0\.1:47231\/pay\/gv_/);
-    const publicId = reply.match(/gv_[a-z0-9]{8}/)?.[0];
+    assert.match(reply.text, /Checkout: http:\/\/127\.0\.0\.1:47231\/pay\/gv_/);
+    assert.match(reply.text, /Aviator sunglasses/);
+    assert.ok(reply.payUrl);
+    const publicId = reply.text.match(/gv_[a-z0-9]{8}/)?.[0];
     assert.ok(publicId);
 
     const status = await handleChatMessage(stack.service, stack.config, {
@@ -142,28 +144,28 @@ test('telegram invoice command creates a checkout link and will not cancel anoth
       channel: 'telegram',
       chatId: '100',
     });
-    assert.match(status, /Awaiting payment/);
+    assert.match(status.text, /Awaiting payment/);
 
     const refused = await handleChatMessage(stack.service, stack.config, {
       text: `/cancel ${publicId}`,
       channel: 'telegram',
       chatId: '200',
     });
-    assert.match(refused, /another chat/);
+    assert.match(refused.text, /another chat/);
 
     const cancelled = await handleChatMessage(stack.service, stack.config, {
       text: `/cancel ${publicId}`,
       channel: 'telegram',
       chatId: '100',
     });
-    assert.match(cancelled, /cancelled/);
+    assert.match(cancelled.text, /cancelled/);
 
     const catalog = await handleChatMessage(stack.service, stack.config, {
       text: '/catalog',
       channel: 'whatsapp',
       chatId: 'whatsapp:+260971111111',
     });
-    assert.match(catalog, /Aurum Oval Sunglasses/);
+    assert.match(catalog.text, /Aurum Oval Sunglasses/);
   } finally {
     await stack.close();
   }
@@ -193,6 +195,38 @@ test('refresh persists a paid result that comes back from verification', async (
     assert.equal(refreshed?.becamePaid, true);
     assert.equal(refreshed?.invoice.status, 'paid');
     assert.equal(stack.service.receiptFor(invoice.publicId)?.signature, 'verified-signature');
+    assert.match(stack.service.receiptFor(invoice.publicId)?.receiptNumber ?? '', /^RCP-/);
+  } finally {
+    await stack.close();
+  }
+});
+
+test('an expired invoice is not marked paid, and a reused signature is rejected', async () => {
+  const stack = await makeStack();
+  try {
+    const late = await stack.service.create({ amount: '3', description: 'Late pendant', channel: 'dashboard' });
+    stack.handle.db.update(invoices).set({ expiresAt: Date.now() - 1000 }).where(eq(invoices.id, late.id)).run();
+    const accepted = stack.service.applyVerification(
+      { ...late, expiresAt: Date.now() - 1000 },
+      { outcome: 'paid', signature: 'late-signature', slot: '1' },
+    );
+    assert.equal(accepted, false);
+    assert.equal(stack.service.getByPublicId(late.publicId)?.status, 'failed');
+    assert.equal(stack.service.receiptFor(late.publicId), null);
+
+    const first = await stack.service.create({ amount: '4', description: 'First cuff', channel: 'telegram', channelChatId: '1' });
+    assert.equal(stack.service.applyVerification(first, { outcome: 'paid', signature: 'shared-signature', slot: '2' }), true);
+    const second = await stack.service.create({ amount: '4', description: 'Second cuff', channel: 'telegram', channelChatId: '1' });
+    assert.equal(stack.service.applyVerification(second, { outcome: 'paid', signature: 'shared-signature', slot: '3' }), false);
+    assert.equal(stack.service.getByPublicId(second.publicId)?.status, 'failed');
+
+    const watched = await handleChatMessage(stack.service, stack.config, {
+      text: `/watch ${second.publicId}`,
+      channel: 'telegram',
+      chatId: 'buyer-9',
+    });
+    assert.match(watched.text, /receipt/);
+    assert.equal(stack.service.getByPublicId(second.publicId)?.buyerChatId, 'buyer-9');
   } finally {
     await stack.close();
   }

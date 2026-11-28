@@ -1,12 +1,13 @@
 import { config as loadDotenv } from 'dotenv';
 import { loadConfig } from './config.js';
-import { openDatabase } from './db.js';
-import { InvoiceService } from './invoices.js';
-import { createNotifier } from './notify.js';
-import { startPoller } from './poller.js';
-import { createPaymentVerifier } from './solana.js';
-import { createTelegramBot } from './telegram.js';
-import { buildApp } from './app.js';
+import { openDatabase } from './db/client.js';
+import { InvoiceService } from './domain/invoices.js';
+import { createNotifier } from './channels/notify.js';
+import { startPoller } from './pay/poller.js';
+import { startReferenceWatchers } from './pay/watch.js';
+import { createPaymentVerifier } from './pay/solana.js';
+import { createTelegramBot } from './channels/telegram.js';
+import { buildApp } from './http/app.js';
 
 loadDotenv();
 
@@ -37,8 +38,16 @@ const poller = startPoller({
   log: (message, error) => app.log.error({ err: error }, message),
 });
 
+const watchers = startReferenceWatchers({
+  subscriptionsUrl: config.solanaSubscriptionsUrl,
+  service,
+  notify,
+  log: (message, error) => app.log.warn({ err: error }, message),
+});
+
 const shutdown = async () => {
   poller.stop();
+  watchers.stop();
   if (bot && config.telegramMode === 'polling') bot.stop();
   await app.close();
   database.close();

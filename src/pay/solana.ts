@@ -9,12 +9,12 @@ import {
   type TransferRequestURL,
 } from '@solana/pay';
 import QRCode from 'qrcode';
-import { atomicToPayAmount } from './money.js';
+import { atomicToPayAmount } from '../domain/money.js';
 
 export type VerificationOutcome =
   | { outcome: 'pending' }
   | { outcome: 'paid'; signature: string; slot: string | null }
-  | { outcome: 'mismatch'; signature: string; reason: string }
+  | { outcome: 'failed'; signature: string; reason: string }
   | { outcome: 'unavailable'; reason: string };
 
 export type PayableInvoice = {
@@ -141,7 +141,7 @@ export function createPaymentVerifier(rpcUrl: string): PaymentVerifier {
 
       if (found.err) {
         return {
-          outcome: 'mismatch',
+          outcome: 'failed',
           signature: found.signature,
           reason: 'The transaction that referenced this invoice failed on-chain.',
         };
@@ -152,7 +152,7 @@ export function createPaymentVerifier(rpcUrl: string): PaymentVerifier {
       } catch (error) {
         if (error instanceof ValidateTransferError) {
           return {
-            outcome: 'mismatch',
+            outcome: 'failed',
             signature: found.signature,
             reason: mismatchReason(error.message),
           };

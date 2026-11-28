@@ -1,18 +1,18 @@
 import { readFileSync } from 'node:fs';
-import { CATALOG, findPiece } from './catalog.js';
-import { whatsappConfigured, type AppConfig } from './config.js';
-import { formatUsdc } from './money.js';
-import { formatLusaka } from './time.js';
-import type { Invoice, InvoiceStatus, Receipt } from './invoices.js';
+import { CATALOG, findPiece } from '../domain/catalog.js';
+import { explorerTxUrl, whatsappConfigured, type AppConfig } from '../config.js';
+import { formatUsdc } from '../domain/money.js';
+import { formatLusaka } from '../domain/time.js';
+import type { Invoice, InvoiceStatus, Receipt } from '../domain/invoices.js';
 
-const CSS = readFileSync(new URL('./styles.css', import.meta.url), 'utf8');
+const CSS = readFileSync(new URL('../../public/styles.css', import.meta.url), 'utf8');
 
 const STATUS_LABEL: Record<InvoiceStatus, string> = {
-  pending: 'Awaiting payment',
+  pending: 'Pending',
   paid: 'Paid',
   expired: 'Expired',
   cancelled: 'Cancelled',
-  mismatch: 'Not accepted',
+  failed: 'Failed',
 };
 
 function escapeHtml(value: string): string {
@@ -67,8 +67,12 @@ const CHANNEL_LABEL = { dashboard: 'Desk', telegram: 'Telegram', whatsapp: 'What
 export function renderDashboard(model: {
   config: AppConfig;
   invoices: Invoice[];
-  stats: { open: number; paid: number; mismatch: number; settledAtomic: bigint };
+  recent: Invoice[];
+  stats: { total: number; pending: number; paid: number; expired: number; cancelled: number; failed: number; settledAtomic: bigint };
   stamp: string;
+  status: string;
+  query: string;
+  rpc: { ok: true; slot: string } | { ok: false; reason: string };
   error: string | null;
   created: Invoice | null;
 }): string {
@@ -130,11 +134,13 @@ export function renderDashboard(model: {
       </div>
       <div class="cluster">Devnet · USDC</div>
     </header>
-    <section class="stats" aria-label="Today on the desk">
-      <article class="stat"><span>Open</span><b>${model.stats.open}</b></article>
+    <section class="stats" aria-label="Invoice totals">
+      <article class="stat"><span>Created</span><b>${model.stats.total}</b></article>
       <article class="stat"><span>Paid</span><b>${model.stats.paid}</b></article>
-      <article class="stat"><span>USDC in</span><b>${escapeHtml(formatUsdc(model.stats.settledAtomic))}</b></article>
+      <article class="stat"><span>Pending</span><b>${model.stats.pending}</b></article>
+      <article class="stat"><span>Expired</span><b>${model.stats.expired}</b></article>
     </section>
+    <p class="fine">Settled ${escapeHtml(formatUsdc(model.stats.settledAtomic))} USDC · ${model.stats.failed} failed · ${model.stats.cancelled} cancelled · ${model.rpc.ok ? `Devnet slot ${escapeHtml(model.rpc.slot)}` : 'Devnet RPC is not responding. Pending invoices stay pending.'}</p>
     ${flashes}
     ${setup}
     <div class="grid">
@@ -147,7 +153,19 @@ export function renderDashboard(model: {
       </section>
       <section class="card">
         <h2>Invoices</h2>
+        <form class="filters" method="get" action="/">
+          <label class="sr" for="q">Search</label>
+          <input id="q" name="q" value="${escapeHtml(model.query)}" placeholder="Search id, piece, customer, signature">
+          <label class="sr" for="status">Status</label>
+          <select id="status" name="status">
+            ${['', 'pending', 'paid', 'expired', 'cancelled', 'failed'].map((value) => `<option value="${value}"${model.status === value ? ' selected' : ''}>${value === '' ? 'All statuses' : value[0].toUpperCase() + value.slice(1)}</option>`).join('')}
+          </select>
+          <button class="btn" type="submit">Filter</button>
+        </form>
+        <div class="table-wrap">${renderTable(model.invoices)}</div>
         <div class="ledger">${rows}</div>
+        <h2 class="quiet">Recent payments</h2>
+        ${model.recent.length ? `<ul class="recent">${model.recent.map((invoice) => `<li><a href="${escapeHtml(explorerTxUrl(invoice.signature ?? ''))}">${escapeHtml(invoice.publicId)}</a> · ${escapeHtml(invoice.description)} · ${escapeHtml(formatUsdc(invoice.amountAtomic))} USDC</li>`).join('')}</ul>` : '<p class="empty">No verified payments yet.</p>'}
       </section>
     </div>
     <p class="desk-foot">${escapeHtml(channels)} Payments are accepted only after Devnet confirms the recipient, amount, USDC mint, and reference.</p>
@@ -170,9 +188,27 @@ export function renderDashboard(model: {
   return page({
     title: `${config.merchantName} desk · ChatPay`,
     bodyClass: 'desk',
-    theme: '#100e0c',
+    theme: '#f3ecdf',
     body,
   });
+}
+
+function renderTable(rows: Invoice[]): string {
+  if (rows.length === 0) return '';
+  const body = rows.map((invoice) => `<tr>
+    <td class="mono">${escapeHtml(invoice.publicId)}</td>
+    <td>${escapeHtml(invoice.customerLabel ?? '—')}</td>
+    <td>${escapeHtml(invoice.description)}</td>
+    <td>${escapeHtml(formatUsdc(invoice.amountAtomic))}</td>
+    <td>${escapeHtml(formatLusaka(invoice.createdAt))}</td>
+    <td>${escapeHtml(formatLusaka(invoice.expiresAt))}</td>
+    <td><span class="pill ${invoice.status}">${STATUS_LABEL[invoice.status]}</span></td>
+    <td>${invoice.signature ? `<a href="${escapeHtml(explorerTxUrl(invoice.signature))}">${escapeHtml(invoice.signature.slice(0, 6))}…</a>` : '—'}</td>
+  </tr>`).join('');
+  return `<table>
+    <thead><tr><th>Invoice</th><th>Customer</th><th>Piece</th><th>USDC</th><th>Created</th><th>Expires</th><th>Status</th><th>Signature</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table>`;
 }
 
 function renderInvoiceRow(invoice: Invoice, isNew: boolean): string {
@@ -188,7 +224,8 @@ function renderInvoiceRow(invoice: Invoice, isNew: boolean): string {
       <span class="price">${escapeHtml(formatUsdc(invoice.amountAtomic))} USDC</span>
     </div>
     <h3>${escapeHtml(invoice.description)}</h3>
-    <p class="invoice-id"><span class="mono">${escapeHtml(invoice.publicId)}</span> · ${CHANNEL_LABEL[invoice.channel]} · ${escapeHtml(formatLusaka(invoice.createdAt))}</p>
+    <p class="invoice-id"><span class="mono">${escapeHtml(invoice.publicId)}</span> · ${escapeHtml(invoice.customerLabel ?? CHANNEL_LABEL[invoice.channel])} · created ${escapeHtml(formatLusaka(invoice.createdAt))} · expires ${escapeHtml(formatLusaka(invoice.expiresAt))}</p>
+    ${invoice.signature ? `<p class="invoice-id">Signature <a href="${escapeHtml(explorerTxUrl(invoice.signature))}">${escapeHtml(invoice.signature.slice(0, 8))}…${escapeHtml(invoice.signature.slice(-8))}</a></p>` : ''}
     <div class="row-actions">
       <a class="btn" href="/pay/${escapeHtml(invoice.publicId)}">Checkout</a>
       <button class="btn" type="button" data-copy-path="/pay/${escapeHtml(invoice.publicId)}">Copy link</button>
@@ -208,7 +245,7 @@ export function renderCheckout(invoice: Invoice, config: AppConfig): string {
   const payable = invoice.status === 'pending';
   const qr = payable
     ? `<div class="qr"><img src="/pay/${escapeHtml(invoice.publicId)}/qr.png" alt="Solana Pay code for ${escapeHtml(invoice.description)}"></div>
-       <p class="hint">Scan with Phantom or Solflare on Devnet. The code is the payment request, not this page.</p>`
+       <p class="hint">In Phantom or Solflare, switch the network to Devnet before you approve. A Mainnet wallet cannot settle this invoice. The code is the payment request, not this page.</p>`
     : '';
   const actions = payable
     ? `<div class="actions">
@@ -230,7 +267,8 @@ export function renderCheckout(invoice: Invoice, config: AppConfig): string {
           <p class="eyebrow">ChatPay · ${escapeHtml(config.merchantCity)}</p>
           <h1>${escapeHtml(config.merchantName)}</h1>
         </div>
-      </header>
+        </header>
+      <p class="network-banner">NETWORK: SOLANA DEVNET — TEST USDC ONLY</p>
       <p class="piece">${escapeHtml(invoice.description)}</p>
       ${piece ? `<p class="detail">${escapeHtml(piece.detail)}</p>` : ''}
       <p class="amount">${escapeHtml(formatUsdc(invoice.amountAtomic))} <span>USDC</span></p>
@@ -297,7 +335,7 @@ export function renderReceipt(invoice: Invoice, receipt: Receipt | null, config:
         <p class="piece">${escapeHtml(invoice.description)}</p>
         <p class="amount">${escapeHtml(formatUsdc(invoice.amountAtomic))} <span>USDC</span></p>
         <p><span class="pill ${invoice.status}">${STATUS_LABEL[invoice.status]}</span></p>
-        <p class="hint">${invoice.status === 'mismatch' ? escapeHtml(invoice.mismatchReason ?? 'The transfer did not match.') : 'A receipt is written only after Devnet verification succeeds.'}</p>
+        <p class="hint">${invoice.status === 'failed' ? escapeHtml(invoice.mismatchReason ?? 'The transfer did not match.') : 'A receipt is written only after Devnet verification succeeds.'}</p>
         <div class="actions"><a class="btn primary" href="/pay/${escapeHtml(invoice.publicId)}">Back to checkout</a></div>
       </article>
     </main>`;
@@ -320,10 +358,13 @@ export function renderReceipt(invoice: Invoice, receipt: Receipt | null, config:
       </header>
       <p class="piece">${escapeHtml(receipt.description)}</p>
       <p class="amount">${escapeHtml(formatUsdc(receipt.amountAtomic))} <span>USDC</span></p>
-      <p><span class="pill paid">Verified on Devnet</span></p>
+      <p><span class="pill paid">Paid</span></p>
       <p class="hint">Recipient, amount, USDC mint, and reference matched this invoice.</p>
       <dl class="meta">
+        <div><dt>Receipt</dt><dd class="mono">${escapeHtml(receipt.receiptNumber)}</dd></div>
+        <div><dt>Merchant</dt><dd>${escapeHtml(config.merchantName)}</dd></div>
         <div><dt>Invoice</dt><dd class="mono">${escapeHtml(receipt.publicId)}</dd></div>
+        <div><dt>Currency</dt><dd>USDC</dd></div>
         <div><dt>Paid</dt><dd>${escapeHtml(formatLusaka(receipt.paidAt))}</dd></div>
         <div><dt>Signature</dt><dd class="mono">${escapeHtml(receipt.signature)}</dd></div>
         <div><dt>Recipient</dt><dd class="mono">${escapeHtml(receipt.recipient)}</dd></div>
